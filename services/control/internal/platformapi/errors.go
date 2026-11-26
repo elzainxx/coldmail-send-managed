@@ -16,7 +16,27 @@ const (
 	codeConflict         = "conflict"           // 409
 	codeInternalError    = "internal_error"     // 500
 	codePaused           = "paused"             // 503 (additive, fix-plan item 12)
+	codeJobItemCancelled = "job_item_cancelled" // 409 (additive, ADR-0018: the platform's terminal marker on a never-submitted item)
 )
+
+// codeJobItemCancelled is the refusal of POST /v1/run for a job item the platform has marked `cancelled`
+// (public.job_items.status, written by the platform when a job expires, is cancelled or fails before the item
+// was submitted). Three notes, because each was a decision (the full argument is ADR-0018):
+//
+//   - 409 AND NOT 400. validation_failed is "this request's FIELDS are wrong" and retrying with other values can
+//     help; here the request is well-formed and names an item that exists for this tenant, and what refuses it is
+//     the item's STATE. That is the family `conflict` already answers on this route (user_campaign_active,
+//     job_item_already_accepted): a request that conflicts with the current state of the thing it names. A client
+//     that does not know the new code degrades by status (describe.error_codes[]) to its `conflict` handling,
+//     which is "do not retry this request unchanged": exactly right, the marker is never moved back.
+//
+//   - A NEW CODE, NOT AN INTERNAL REASON UNDER `conflict`. user_campaign_active is an internal reason string and
+//     the caller sees plain `conflict`; the platform cannot tell "your tenant has another campaign running"
+//     (retry later) from "this item is dead" (never retry) from the envelope. They call for opposite actions, so
+//     they get different codes.
+//
+//   - IT IS NEVER AN EXISTENCE SIGNAL ACROSS TENANTS. It is answered only for an item that belongs to the caller's
+//     own tenant; another tenant's cancelled item is the same 404 not_found as an id that does not exist.
 
 // codePaused is the intake refusal at the `refuse_new` and `stopped` rungs of the dispatch ladder
 // (send_managed_0025, dispatch_rung.go). Three notes, because each was a decision:
@@ -57,6 +77,7 @@ var fixedMessages = map[string]string{
 	codeConflict:         "The request conflicts with the current state.",
 	codeInternalError:    "An unexpected error occurred.",
 	codePaused:           "Dispatch is paused by an operator; retry later.",
+	codeJobItemCancelled: "This job item has been cancelled and cannot be run.",
 }
 
 var codeStatus = map[string]int{
@@ -67,6 +88,7 @@ var codeStatus = map[string]int{
 	codeConflict:         http.StatusConflict,
 	codeInternalError:    http.StatusInternalServerError,
 	codePaused:           http.StatusServiceUnavailable,
+	codeJobItemCancelled: http.StatusConflict,
 }
 
 // fieldDetail is one structured field-level error.

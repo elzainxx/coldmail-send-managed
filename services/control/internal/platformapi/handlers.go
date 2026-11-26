@@ -180,7 +180,8 @@ func (s *Server) handleRun(w http.ResponseWriter, r *http.Request) {
 	// the frozen recipient/subject/body/reply_to from public.job_items (SELECT-only, Phase 1),
 	// SCOPED to the calling tenant: the job_item must belong to req.UserID (else 404-style
 	// not-found — no cross-tenant existence disclosure). The job_item_id UNIQUE constraint makes a
-	// duplicate run idempotent (§6.2).
+	// duplicate run idempotent (§6.2). An item the platform has marked cancelled is refused with 409
+	// `job_item_cancelled` and no job row (ADR-0018) — unless it already has a job, whose replay wins.
 	jobID, existing, e := s.createJob(ctx, req.JobItemID, req.UserID)
 	if e != nil {
 		s.fail(w, r, e)

@@ -8,7 +8,7 @@
 #   3. worker<->Control mTLS register/heartbeat + wrong-token negative control (live Control)
 #   4. two-Control singleton        (real 2nd Control process exits, no double-lock)
 #   5. worker-CANNOT-read-KMS        (the worker container cannot read the Control's KMS key)
-#  (…then the Go packages and the live suites 6-14: see the SUITE headers below; SUITE 11 is POST /v1/cancel, 12 the plain-text part, 13 the worker outage, 14 per-campaign pause and resume)
+#  (…then the Go packages and the live suites 6-15: see the SUITE headers below; SUITE 11 is POST /v1/cancel, 12 the plain-text part, 13 the worker outage, 14 per-campaign pause and resume, 15 the refusal of a platform-cancelled job item)
 set -euo pipefail
 cd "$(dirname "$0")/../.."
 
@@ -482,6 +482,14 @@ hr; echo "SUITE 14: POST /v1/pause + /v1/resume — LIVE (real worker + real Mai
 # $DC/$PSQL/$PLTOK and phase3's pool/account fixtures.
 # shellcheck disable=SC1091
 source tests/harness/phase14_pause.sh
+
+hr; echo "SUITE 15: POST /v1/run of an item the platform marked CANCELLED — LIVE (real worker + real Mailpit; the refusal creates no job, the sink holds nothing for the item's recipient while the control item of the same campaign is sent once; another tenant's view is a plain 404; a replay of an item that already ran stays the replay)"; hr
+# ADR-0018. The platform's terminal marker public.job_items.status = 'cancelled' on a never-submitted item: the run route refuses it with 409
+# job_item_cancelled and writes nothing. Fresh tenants and a fresh campaign, so nothing earlier in the run can perturb it; the platform's write is a
+# direct UPDATE through the harness's superuser connection (the dev fixture's only writer). It restarts nothing, so it runs last, after SUITE 14 has left
+# the Control and the worker running. Sourced so it shares PASS/FAIL/ok/bad, $DC/$PSQL/$PLTOK and phase3's pool/account fixtures.
+# shellcheck disable=SC1091
+source tests/harness/phase15_item_cancelled.sh
 
 hr
 echo "HARNESS RESULT: $PASS passed, $FAIL failed"

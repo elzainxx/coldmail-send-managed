@@ -27,5 +27,6 @@ repositories use the same layout and file naming. The numbers, titles and text a
 | [0015](ADR-0015-the-mvcc-recheck-path-is-forced-by-a-test-only-rls-gate.md) | the consume's MVCC re-check path is forced by a test-only row-level-security gate, not left to volume |
 | [0016](ADR-0016-cancel-attempt-cap-item-reasons-and-the-keyset-cursor.md) | `POST /v1/cancel` (with a row-level cancel guard), the attempt cap, `reason`/`error_class` on every report item, and the keyset cursor fixes |
 | [0017](ADR-0017-per-campaign-pause-and-resume.md) | per-campaign pause and resume (`POST /v1/pause`, `POST /v1/resume`): a stored pause row, the claim's anti-join plus a shared-advisory-lock re-check before commit, cancel ends a pause, and the `campaign_events` sink |
+| [0018](ADR-0018-run-refuses-a-platform-cancelled-job-item.md) | `POST /v1/run` refuses a job item the platform has marked `status = 'cancelled'`: one NULL-safe exclusion in both statements that touch the item, a new additive code `job_item_cancelled` (409), tenant-scoped, and the replay of an item that already has a job wins |
 
-**Next number: 0018.** (Module 2's file names have no leading zeros beyond four digits; keep `ADR-NNNN-kebab-title.md`.)
+**Next number: 0019.** (Module 2's file names have no leading zeros beyond four digits; keep `ADR-NNNN-kebab-title.md`.)

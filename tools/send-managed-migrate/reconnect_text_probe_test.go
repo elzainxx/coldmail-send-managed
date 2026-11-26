@@ -159,3 +159,60 @@ func TestPreflight_RequiresRenderedText(t *testing.T) {
 		t.Fatalf("control: the pre-flight REFUSED a public.job_items that has rendered_text: %v", err)
 	}
 }
+
+// TestPreflight_RequiresStatus: POST /v1/run reads public.job_items.status in the statement that reads the item (the
+// cancelled-item guard, ADR-0018), so a platform schema without the column would make every run answer 500. The
+// pre-flight refuses such a table, NAMING the column, and accepts the same table once the column exists. Same shape
+// as TestPreflight_RequiresRenderedText and its own scratch database. The fixture HAS rendered_text, so the refusal
+// can only be about status; the second half (the same script passing with the column) is the paired control.
+func TestPreflight_RequiresStatus(t *testing.T) {
+	dsn := testDSN(t)
+	ctx, cancel := context.WithTimeout(context.Background(), 60*time.Second)
+	defer cancel()
+	base, err := pgx.ParseConfig(dsn)
+	if err != nil {
+		t.Fatalf("parse TEST_DATABASE_URL: %v", err)
+	}
+	sqlBytes, err := os.ReadFile(preflightPathForTest())
+	if err != nil {
+		t.Fatalf("read preflight: %v", err)
+	}
+	admin, err := pgx.Connect(ctx, dsn)
+	if err != nil {
+		t.Fatalf("connect: %v", err)
+	}
+	defer admin.Close(context.Background())
+	const scratch = "send_managed_preflight_status_probe"
+	mustExec(t, admin, "DROP DATABASE IF EXISTS "+scratch)
+	mustExec(t, admin, "CREATE DATABASE "+scratch)
+	defer func() {
+		c, cerr := pgx.Connect(context.Background(), dsn)
+		if cerr == nil {
+			_, _ = c.Exec(context.Background(), "DROP DATABASE IF EXISTS "+scratch)
+			c.Close(context.Background())
+		}
+	}()
+	cfg := base.Copy()
+	cfg.Database = scratch
+	conn, err := pgx.ConnectConfig(ctx, cfg)
+	if err != nil {
+		t.Fatalf("connect scratch: %v", err)
+	}
+	defer conn.Close(context.Background())
+
+	mustExec(t, conn, `CREATE TABLE public.users(id uuid primary key default gen_random_uuid(), email text, is_active boolean default true, created_at timestamptz default now())`)
+	mustExec(t, conn, `CREATE TABLE public.job_items(id uuid primary key default gen_random_uuid(), campaign_id uuid, user_id uuid, recipient_email text, rendered_subject text, rendered_body text, rendered_text text, reply_to text, created_at timestamptz default now())`)
+
+	_, err = conn.Exec(ctx, string(sqlBytes))
+	if err == nil {
+		t.Fatal("the pre-flight ACCEPTED a public.job_items without status — the cancelled-item guard reads it, so every POST /v1/run would answer 500")
+	}
+	if !strings.Contains(err.Error(), "has no status column") {
+		t.Fatalf("the pre-flight refused for the wrong reason (it must name the status column): %v", err)
+	}
+
+	mustExec(t, conn, `ALTER TABLE public.job_items ADD COLUMN status text NOT NULL DEFAULT 'pending'`)
+	if _, err := conn.Exec(ctx, string(sqlBytes)); err != nil {
+		t.Fatalf("control: the pre-flight REFUSED a public.job_items that has status: %v", err)
+	}
+}

@@ -9,7 +9,13 @@
 -- same statement that copies rendered_body, so a platform schema that does not have it yet would make every
 -- run answer 500. The platform adds the column (nullable, no default) in its own migration BEFORE this
 -- module is deployed against it; this check turns "deployed in the wrong order" into a refused migration
--- instead of a failing run. Any further columns the platform adds are still none of this module's business.
+-- instead of a failing run.
+--
+-- A SECOND COLUMN IS REQUIRED BY NAME for the same reason: public.job_items.status. POST /v1/run reads it in the same statement
+-- that reads the item (ADR-0018: the platform marks a never-submitted item of a job that ended with status = 'cancelled', and a run
+-- of such an item is refused), so a platform schema without it would make every run answer 500. The platform has had the column
+-- since its first migration (text, NOT NULL, default 'pending'); this module reads one value of it and writes nothing.
+-- Any further columns the platform adds are still none of this module's business.
 --
 -- Assumed shapes (platform-owned, confirm before Phase 1 live — see ADR-0007):
 --   public.users(id uuid pk, email, is_active, created_at)
@@ -26,5 +32,9 @@ BEGIN
     IF NOT EXISTS (SELECT FROM information_schema.columns
                     WHERE table_schema='public' AND table_name='job_items' AND column_name='rendered_text') THEN
         RAISE EXCEPTION 'Preflight failed: public.job_items has no rendered_text column. Deploy the platform migration that adds it (nullable text) first.';
+    END IF;
+    IF NOT EXISTS (SELECT FROM information_schema.columns
+                    WHERE table_schema='public' AND table_name='job_items' AND column_name='status') THEN
+        RAISE EXCEPTION 'Preflight failed: public.job_items has no status column. Deploy the platform schema (the column is in its first migration) first.';
     END IF;
 END $$;

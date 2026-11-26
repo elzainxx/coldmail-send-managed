@@ -336,6 +336,12 @@ SELECT user_id, campaign_id, count(*), min(state::text) AS a_state
 More than one row for a `user_id` should not happen; a single row means that tenant's *current*
 campaign must finish (or be resolved) before another can start.
 
+A second `409` on `run` is **not** that rule: `409 job_item_cancelled` (ADR-0018) means the PLATFORM marked
+that job item `status = 'cancelled'` (an item it never submitted, of a job that expired, was cancelled or
+failed), so the module refuses to create a job for it and never will. It is the platform's record, not a
+module fault, and the log line for it is `level=warn`. Confirm from the platform's table
+(`SELECT status FROM public.job_items WHERE id = '<job_item_id>'`): nothing to repair here.
+
 ### Step 8 — Is the config itself rejected? (a config fault in the log)
 
 The one cause on this list that **`/readyz` cannot see**. `/readyz` reports `db:true,

@@ -1,9 +1,10 @@
 package platformapi
 
 // campaign_report.go — Phase 9 Chunk 4 (B8, §2 of phase-9-contract-and-doc-completions.md): the
-// campaign-scoped GET /v1/report?campaign_id= response. Derives ENTIRELY from send_managed.jobs state
+// campaign-scoped GET /v1/report?campaign_id= response. Derives from send_managed.jobs state
 // counts + existing per-job fields — no new state, no schema change. report remains a read/poll
-// of existing data (§2 ruling).
+// of existing data (§2 ruling). ONE additive exception since send_managed_0031: the top-level boolean
+// `paused`, the campaign's own pause flag, read from send_managed.campaign_pauses (POST /v1/pause).
 //
 // The three-way distinction a UI must render without reading internal state-machine docs (§2.3):
 // waiting_for_capacity (still pending, no eligible account right now — NEVER shown as failed),
@@ -93,6 +94,16 @@ func (s *Server) handleCampaignReport(w http.ResponseWriter, r *http.Request, ca
 		s.fail(w, r, newErr(codeInternalError, "campaign_report_dispatch_state_failed"))
 		return
 	}
+	// `paused` (additive, send_managed_0031): THIS campaign's pause, set by POST /v1/pause and cleared by
+	// POST /v1/resume or POST /v1/cancel — the stored flag, read the same way for a foreign or unknown campaign
+	// (false). It is NOT dispatch_paused above, which is the OPERATOR-wide dispatch rung and says nothing about
+	// one campaign; the two are independent and both can be true at once. A failed read fails the request, like
+	// dispatch_paused: a UI rendering "not paused" from a failed read is the same lie in a smaller font.
+	campaignPaused, err := s.readCampaignPaused(ctx, campaignID, userID)
+	if err != nil {
+		s.fail(w, r, newErr(codeInternalError, "campaign_report_pause_state_failed"))
+		return
+	}
 	// The two LIVE facts a queued item's reason can hang on. WaitingForCapacity is derived from the totals
 	// already computed above: the predicate is a property of the TENANT (no eligible account in any pool it
 	// can reach), not of the row, so if this campaign has any queued item and the tenant has no capacity,
@@ -118,6 +129,7 @@ func (s *Server) handleCampaignReport(w http.ResponseWriter, r *http.Request, ca
 	writeJSON(w, http.StatusOK, map[string]any{
 		"campaign_id":     campaignID,
 		"dispatch_paused": dispatchPaused,
+		"paused":          campaignPaused,
 		"totals":          totals,
 		"progress": map[string]any{
 			"terminal":          terminal,

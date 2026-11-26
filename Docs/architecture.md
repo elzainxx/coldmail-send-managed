@@ -81,20 +81,26 @@ via the `fn_jobs_cancel_guard` trigger), and a second route into `failed` — **
 therefore has two writers; `jobs.terminal_reason` (`pool_exhausted` | `attempts_exhausted`) and the report's
 `reason` say which. Every terminal state sets `completed_at`.
 
+**Pausing a campaign is not a state** (`send_managed_0031`; ADR-0017): `POST /v1/pause` stores a row in `send_managed.campaign_pauses` and changes no item — a `queued` item of a paused campaign
+is simply not a candidate for the claim until `POST /v1/resume` deletes the row; an item already `assigned`/`sending` finishes through the usual transitions. So the diagram above is
+unchanged: no state, no edge and no `job_events` row was added. `POST /v1/cancel` ends a pause (after it has flagged the live items) so a cancelled campaign is never paused. The campaign-level
+audit of those moves is `send_managed.campaign_events` (append-only, one row per change). The operator-wide `dispatch_mode` rung is a different, independent mechanism.
+
 ## Where each guarantee lives
 
 | Guarantee | Enforced by | Where |
 |---|---|---|
 | Exactly-once job pickup | `FOR UPDATE SKIP LOCKED` CTE + partial claim index | DB + `internal/dispatch` |
 | No double-send under retry/replay | `provider_message_id UNIQUE` + attempt token + pre-persist idempotency check | DB + `internal/dispatch` |
-| Append-only audit | `job_events` / `account_events` triggers + `REVOKE UPDATE, DELETE` | DB (`send_managed_0008`, `send_managed_0014`) |
+| Append-only audit | `job_events` / `account_events` / `campaign_events` triggers + `REVOKE UPDATE, DELETE` | DB (`send_managed_0008`, `send_managed_0014`, `send_managed_0031`) |
+| A paused campaign's unclaimed items are never claimed, and no claim commits after the pause returned | anti-join on `campaign_pauses` in the claim statements + a shared-advisory-lock re-check before the claim transaction commits ([registry](#advisory-lock-key-registry)) | DB + `internal/dispatch` (`send_managed_0031`, ADR-0017) |
 | Exactly one active Control | session-level advisory lock, fixed key | `internal/singleton` ([registry](#advisory-lock-key-registry)) |
 | Control is sole decryptor | `internal/credential` wired only into `internal/dispatch`; KMS IAM grants Decrypt to the Control role only | code + cloud IAM (not code-checkable — see `security-posture.md`) |
 | Worker holds no persistent secret | no DB driver, no KMS SDK shipped; in-memory creds zeroed on every **send-path** exit (not on shutdown — `security-posture.md` §3.12) | `services/worker` (structural) |
 | Credential never crosses a client boundary | two-vocabulary error rule; `no_secret_leak` CI gate (worker token) + the send-path harness's SMTP-credential canary scan | `internal/adminapi`, CI |
 | Tenant isolation | `user_id` on every table; RLS on all `send_managed.*`; `FORCE ROW LEVEL SECURITY` on `accounts` under the non-login `send_managed_owner` | DB |
 | No deadlock on account/job writes | account → job lock ordering, codebase-wide | CLAUDE.md Rule 9 + ADR-0010 |
-| Every tunable is config, not code | 59 seeded `send_managed.config` keys; `config_drift` + `config_consumption` CI gates | DB + CI |
+| Every tunable is config, not code | every seeded `send_managed.config` key (the count is derived by `config_drift`, never written here); `config_drift` + `config_consumption` CI gates | DB + CI |
 
 ## Control plane
 
@@ -135,6 +141,7 @@ reserved namespace that guarantees no collision on the shared instance.
 | `9_200_000_001` | Control singleton guard (`internal/singleton`) | session-level; held for the Control's lifetime **but not guaranteed to be** — see the note below | SIGKILL auto-releases (no stale lock) |
 | `9_300_000_001` | Config-write serializer (`internal/adminapi` `handleConfigPut`) | transaction-scoped (`pg_advisory_xact_lock`); auto-released on commit/rollback | Serializes ALL `PUT /v1/admin/config/{key}` writes against each other, so the ordering-invariant check cannot be defeated by two concurrent PUTs to the two halves of one invariant pair (without it, each read a counterpart value that was valid when it read, both passed, and an inverted pair landed — wedging both dispatch and reclaim at config-LOAD). Config writes are rare operator actions, never on a hot path, so global serialization costs nothing. Added by Phase 10's R4 gate. |
 | `hashtext('send_managed.campaign_start:' \|\| user_id)` | `internal/platformapi` `createJob` (Phase 4 §8, P4-7) | transaction-scoped (`pg_advisory_xact_lock`); auto-released on commit/rollback | Per-user lock serializing the one-active-campaign-per-user check-then-insert; a DYNAMIC key (hash of `send_managed.campaign_start:<user_id>`), not a fixed reserved value, so it is exempt from the fixed-key registry above by construction (the spec's own §8 pseudocode). `hashtext` returns a 32-bit hash spread across the full `int4` range (positive and negative), so it is not confined to the reserved `9_000_000_000–9_999_999_999` band, but the collision surface is a different user's SAME lock call, not the migration runner or the Control singleton (whose keys are fixed literals far outside `hashtext`'s typical output) — practically negligible, and the lock's blast radius on a false collision is a serialized (not incorrect) check, never data corruption. |
+| `send_managed.fn_campaign_pause_lock_key(campaign_id, user_id)` = `hashtext('send_managed.campaign_pause:' \|\| campaign_id \|\| ':' \|\| user_id)` | `internal/platformapi` `pause.go` (`POST /v1/pause`, `POST /v1/resume`, the release step of `POST /v1/cancel`) take it **EXCLUSIVE** (`pg_advisory_xact_lock`); `internal/dispatch` `claimedCampaignPausedNow` takes it **SHARED** (`pg_advisory_xact_lock_shared`) for each campaign a claim transaction claimed from | transaction-scoped; auto-released on commit/rollback | Serializes a pause/resume/cancel-release of ONE campaign against a claim in progress: the claim transaction takes the shared lock after its claim statement and then re-reads `campaign_pauses` with a fresh snapshot before it commits, so **no claim commits after a pause has returned** (a claim whose statement started before the pause committed cannot see it through its own snapshot; the re-check closes exactly that window — ADR-0017). The key is one SQL function in the schema (`send_managed_0031`), so the two Go packages (which do not import each other, OD-7) cannot drift apart. A dynamic key like the `campaign_start` one above, same `hashtext` family and same collision argument; the namespace prefix keeps the two distinct. **Lock order (Rule 9):** a claim waits for it while holding job row locks; its only EXCLUSIVE holders (pause, resume, cancel-release) read job rows without locking and take no job or account lock, so there is no edge back into the claim and no cycle. Forced both ways in `internal/dispatch/pause_test.go`. |
 
 > **The singleton lock can be LOST mid-life, and that is designed for (G11-OD-1 / ADR-0011).**
 > "Session-level" cuts both ways: the lock survives as long as its session does, so a Postgres restart,

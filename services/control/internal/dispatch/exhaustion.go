@@ -127,6 +127,12 @@ SELECT EXISTS (
 // is never in this statement's working set (state='queued'). The cancel flag is respected for free: a
 // job cancelled before the claim is `cancelled`, not `queued`, so it is not matched here either.
 //
+// A PAUSED CAMPAIGN'S ITEMS ARE LEFT ALONE (send_managed_0031, POST /v1/pause): a pause keeps every item
+// exactly where it is, "pending stays pending", so exhaustion — which moves a queued item to a terminal state —
+// must not fire on one either; the same item is failed on the first tick after the resume if the pool is still
+// exhausted. snapshotActiveUsers already leaves a user whose only queued items are paused out of the tick, so
+// this predicate matters for a user with live work in a campaign that is NOT paused beside a paused one.
+//
 // The rows are locked in id order (a locking sub-select) before they are updated. This statement is a
 // multi-row UPDATE over a user's whole ready queue, and POST /v1/cancel runs the same shape over a
 // campaign's queued items; two multi-row writers locking an overlapping set in different heap orders is
@@ -143,10 +149,12 @@ func (d *Dispatcher) failExhaustedJobs(ctx context.Context, userID string) error
 			       terminal_reason='pool_exhausted',
 			       last_error_message='pool_exhausted: all eligible accounts terminal_blocked (§5.1)',
 			       updated_at=NOW()
-			 WHERE id IN (SELECT id FROM send_managed.jobs
-			               WHERE user_id=$1 AND state='queued' AND next_attempt_at <= NOW()
-			                 AND cancel_requested_at IS NULL
-			               ORDER BY id FOR UPDATE)`, userID)
+			 WHERE id IN (SELECT j.id FROM send_managed.jobs j
+			               WHERE j.user_id=$1 AND j.state='queued' AND j.next_attempt_at <= NOW()
+			                 AND j.cancel_requested_at IS NULL
+			                 AND NOT EXISTS (SELECT 1 FROM send_managed.campaign_pauses cp
+			                                  WHERE cp.campaign_id = j.campaign_id AND cp.user_id = j.user_id)
+			               ORDER BY j.id FOR UPDATE OF j)`, userID)
 		return err
 	})
 }

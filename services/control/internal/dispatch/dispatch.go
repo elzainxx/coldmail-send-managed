@@ -220,14 +220,22 @@ func (d *Dispatcher) logReclaimFrozenByOperator(cfg Config) {
 // claimQuery is the LOCKED Phase 1 claim CTE (§5.1), LIMIT 1 in Phase 3. FOR UPDATE SKIP LOCKED
 // => exactly one claimer wins the row. It sets the lease from job_max_processing_time_sec and the
 // assigned worker. The actor GUC ('dispatcher') must be set in the same tx (the trigger enforces it).
+//
+// PAUSED CAMPAIGNS (send_managed_0031, POST /v1/pause). The anti-join on campaign_pauses is the pause check, in
+// the SAME statement that claims: a queued item whose (campaign_id, user_id) has a pause row is not a candidate.
+// `FOR UPDATE OF j` names the jobs alias so the lock cannot be read as applying to the pause table. A statement
+// snapshot cannot see a pause that commits after the statement started, so this alone is not the whole guarantee:
+// claimedCampaignPausedNow re-reads the pause under the shared advisory lock before the claim transaction commits.
 const claimQuery = `
 WITH claimed AS (
-    SELECT id FROM send_managed.jobs
-    WHERE state = 'queued' AND next_attempt_at <= NOW()
-      AND provider_message_id IS NULL
-      AND cancel_requested_at IS NULL
-    ORDER BY next_attempt_at ASC, created_at ASC
-    FOR UPDATE SKIP LOCKED
+    SELECT j.id FROM send_managed.jobs j
+    WHERE j.state = 'queued' AND j.next_attempt_at <= NOW()
+      AND j.provider_message_id IS NULL
+      AND j.cancel_requested_at IS NULL
+      AND NOT EXISTS (SELECT 1 FROM send_managed.campaign_pauses cp
+                       WHERE cp.campaign_id = j.campaign_id AND cp.user_id = j.user_id)
+    ORDER BY j.next_attempt_at ASC, j.created_at ASC
+    FOR UPDATE OF j SKIP LOCKED
     LIMIT 1
 )
 UPDATE send_managed.jobs
@@ -489,10 +497,70 @@ func (d *Dispatcher) claimOne(ctx context.Context, workerID string, jobMaxProces
 	if err != nil {
 		return claimedJob{}, false, err
 	}
+	// The pause re-check (see claimedCampaignPausedNow): a pause that committed after this claim statement's
+	// snapshot was taken is honoured by rolling the claim back, never by committing it.
+	paused, err := claimedCampaignPausedNow(ctx, tx, []claimedJob{j})
+	if err != nil {
+		return claimedJob{}, false, err
+	}
+	if paused {
+		return claimedJob{}, false, nil // the deferred Rollback undoes the claim: the job stays queued, untouched
+	}
 	if err := tx.Commit(ctx); err != nil {
 		return claimedJob{}, false, err
 	}
 	return j, true, nil
+}
+
+// campaignPauseLockSharedSQL / campaignPausedNowSQL are the two halves of the claim transaction's pause re-check.
+// They are TWO statements on purpose: under READ COMMITTED every statement takes a fresh snapshot, so the read
+// below is guaranteed to be taken AFTER the lock was granted — a single statement `SELECT lock(..), EXISTS(..)`
+// would read with the snapshot it started with, before it had waited for anything. The key comes from the same
+// schema function pause/resume/cancel use (internal/platformapi/pause.go campaignPauseLockSQL); the two packages
+// do not import each other (OD-7), so the function in the schema is the one definition.
+const (
+	campaignPauseLockSharedSQL = `SELECT pg_advisory_xact_lock_shared(send_managed.fn_campaign_pause_lock_key($1::uuid, $2::uuid))`
+	campaignPausedNowSQL       = `SELECT EXISTS (SELECT 1 FROM send_managed.campaign_pauses WHERE campaign_id = $1::uuid AND user_id = $2::uuid)`
+)
+
+// claimedCampaignPausedNow is the second half of "a paused campaign's unclaimed items are never claimed". The
+// claim statements exclude a paused campaign by an anti-join, but a claim statement that STARTED before a pause
+// committed holds an older snapshot and cannot see it, so it could still lock and assign a row after the pause had
+// returned. This closes that window: for each distinct campaign the transaction just claimed from, take the
+// SHARED advisory lock (it waits for a pause/resume/cancel-release that holds the exclusive one and is held until
+// this transaction ends), then read campaign_pauses with a fresh snapshot. Two outcomes, and nothing else exists:
+//
+//   - the pause is visible: return true, the caller does NOT commit, and the whole claim is rolled back (nothing
+//     was claimed; the jobs are exactly as they were; the next tick's anti-join sees the pause and skips them).
+//   - it is not: this claim holds the shared lock until it commits, so a pause that arrives now blocks on its
+//     exclusive lock until the claim is committed — the claimed jobs were in flight BEFORE the pause returned.
+//
+// Either way no claim commits after a pause has returned (ADR-0017; forced, not hoped for, in pause_test.go).
+// LOCK ORDER (CLAUDE.md Rule 9): this waits for an advisory lock while holding job row locks. The only holders
+// of the EXCLUSIVE form are the pause, resume and cancel-release transactions, and none of them takes a job row
+// or an account lock (they read job rows without locking them) — so there is no edge back into this
+// transaction and no cycle. The claim does not block a pause for longer than the claim transaction lasts.
+func claimedCampaignPausedNow(ctx context.Context, tx pgx.Tx, jobs []claimedJob) (bool, error) {
+	seen := make(map[string]bool, len(jobs))
+	for _, j := range jobs {
+		key := j.campaignID + "|" + j.userID
+		if seen[key] {
+			continue
+		}
+		seen[key] = true
+		if _, err := tx.Exec(ctx, campaignPauseLockSharedSQL, j.campaignID, j.userID); err != nil {
+			return false, err
+		}
+		var paused bool
+		if err := tx.QueryRow(ctx, campaignPausedNowSQL, j.campaignID, j.userID).Scan(&paused); err != nil {
+			return false, err
+		}
+		if paused {
+			log.Printf("dispatch: claim_rolled_back_campaign_paused campaign=%s — a pause committed while this claim was in flight; the claim was rolled back and nothing was claimed", j.campaignID)
+			return true, nil
+		}
+	}
+	return false, nil
 }
 
 // markSending moves assigned → sending and records the account + the worker, in a tx with the actor

@@ -158,7 +158,8 @@ func apiVersionOf(rs []route) string {
 	return version
 }
 
-// platformRoutes is the five platform routes: the four Phase-3 routes plus POST /v1/cancel (M2-G3).
+// platformRoutes is the seven platform routes: the four Phase-3 routes, POST /v1/cancel (M2-G3), and the two
+// per-campaign routes POST /v1/pause and POST /v1/resume (send_managed_0031, pause.go).
 // Additive-only; the served set must match Docs/api-contract.md (the contract_drift gate) AND the exact
 // paths httpapi's root mux mounts for this surface (httpapi/health.go registers each one explicitly so
 // the mux does not shadow /v1/admin/*) — a route added here and not there answers the root mux's coded
@@ -173,6 +174,8 @@ func (s *Server) platformRoutes() []route {
 		{"GET", "/v1/report", s.handleReport},
 		{"GET", "/v1/describe", s.handleDescribe},
 		{"POST", "/v1/cancel", s.handleCancel},
+		{"POST", "/v1/pause", s.handlePause},
+		{"POST", "/v1/resume", s.handleResume},
 	}
 }
 

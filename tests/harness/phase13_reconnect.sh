@@ -1,6 +1,6 @@
 #!/usr/bin/env bash
 # phase13_reconnect.sh — THE WORKER NEVER GIVES UP, LIVE (Phase 3 close-out B1). Drives the running compose stack
-# (real Control, real worker over real mTLS, real Postgres, real Mailpit), sourced by run.sh LAST — after
+# (real Control, real worker over real mTLS, real Postgres, real Mailpit), sourced by run.sh after
 # phase12_text_part.sh — reusing phase3_send.sh's $DC / $PSQL / $PSQL1 / $PLTOK / $ADMKEY / $SYSUSER / $WORKER_UUID /
 # ok / bad and its pool + account fixtures. NEVER mocks (CLAUDE.md Rule 3). It runs on the CI runner only.
 #

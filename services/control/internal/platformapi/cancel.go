@@ -33,6 +33,11 @@ package platformapi
 //     IDEMPOTENT in the strict sense: a second call finds nothing left to cancel, changes nothing, writes
 //     nothing, and returns the same numbers (apart from in-flight items that have finished in between,
 //     which move from in_flight to already_terminal, or to cancelled if their attempt failed).
+//   - A cancelled campaign is not paused. After the two steps below, cancel RELEASES the campaign's pause
+//     (pause.go releasePauseForCancel: the send_managed.campaign_pauses row is deleted and one
+//     released_by_cancel event is written — nothing at all when the campaign was not paused). The queued items
+//     of a paused campaign are unclaimed, so cancel cancels them exactly as it cancels any queued item; the
+//     response and every item effect are unchanged by there being a pause.
 //   - Cancel is never gated by the dispatch rung: stopping work must work at every rung, `stopped`
 //     included, or the one moment an operator has halted the module is the moment a tenant cannot stop its
 //     own campaign.
@@ -196,6 +201,15 @@ func (s *Server) cancelCampaign(ctx context.Context, campaignID, userID string) 
 		break
 	}
 	if err != nil {
+		return cancelResult{}, err
+	}
+
+	// Step 3: a cancelled campaign is not paused. Every live item is flagged (step 1) and every queued one
+	// cancelled (step 2), so a pause on the campaign now holds nothing; leaving the row would silently hold the
+	// NEXT item the platform submits under this campaign id. It runs last on purpose (releasing before the flag
+	// step would let the dispatcher claim an item that is not yet flagged) and is a no-op, writing nothing, when
+	// the campaign is not paused. A failure here fails the call; the repeat the platform then makes is idempotent.
+	if err := s.releasePauseForCancel(ctx, campaignID, userID); err != nil {
 		return cancelResult{}, err
 	}
 

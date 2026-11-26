@@ -259,6 +259,7 @@ Moved here from the parent repository's `OWNER-ACTIONS.md` §7 on 2026-11-15. Th
 | **M2-FW-5** | May deleting a platform user cascade to `send_managed.pools` (one-call tenant erasure)? | §4 |
 | **M2-FW-6** | Dedicated → dedicated pool fallback: whose accounts may carry whose mail, and the billing consequence. | §2 |
 | **M2-FW-7** | Per-pool (or per-account) scope for the content-variation toggles: resolution order and storage. | §2 |
+| **M2-FW-8** | Pause/resume follow-ups (`send_managed_0031`, ADR-0017), each additive and none needed to use the routes: (a) a `campaign_paused` value in the `item_reason` vocabulary, so a queued item of a paused campaign says *why* it is still queued (today it keeps the reason the existing rules give it, and the campaign report's `paused` is the signal) — deliberately not invented, the brief was that nothing new be invented for items; (b) publishing the campaign `state` word set (`paused`, `running`, `cancelled`, `complete`, `empty`) as a `describe` vocabulary; (c) an automatic expiry for a pause nobody resumed (a product decision: a pause holds until resumed or cancelled today); (d) an operator-side list/force-resume of paused campaigns (today: the SQL in the runbook). | `api-contract.md` · `operator-runbook.md` |
 
 ---
 

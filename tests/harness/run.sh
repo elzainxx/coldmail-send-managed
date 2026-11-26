@@ -8,7 +8,7 @@
 #   3. worker<->Control mTLS register/heartbeat + wrong-token negative control (live Control)
 #   4. two-Control singleton        (real 2nd Control process exits, no double-lock)
 #   5. worker-CANNOT-read-KMS        (the worker container cannot read the Control's KMS key)
-#  (…then the Go packages and the live suites 6-13: see the SUITE headers below; SUITE 11 is POST /v1/cancel, 12 the plain-text part, 13 the worker outage)
+#  (…then the Go packages and the live suites 6-14: see the SUITE headers below; SUITE 11 is POST /v1/cancel, 12 the plain-text part, 13 the worker outage, 14 per-campaign pause and resume)
 set -euo pipefail
 cd "$(dirname "$0")/../.."
 
@@ -469,9 +469,19 @@ source tests/harness/phase12_text_part.sh
 
 hr; echo "SUITE 13: THE WORKER NEVER GIVES UP — LIVE (the Control is stopped for more than 30 reconnect attempts, then started)"; hr
 # Phase 3 close-out B1. Small dials delivered by the Control on register_ack make >30 attempts take seconds; the worker must still be
-# running with the SAME container start afterwards, re-register by itself and send. Runs LAST: it stops and restarts the Control.
+# running with the SAME container start afterwards, re-register by itself and send. It stops and restarts the Control, so it runs after every suite that needs the Control up throughout; only SUITE 14 (which also restarts it) follows.
 # shellcheck disable=SC1091
 source tests/harness/phase13_reconnect.sh
+
+hr; echo "SUITE 14: POST /v1/pause + /v1/resume — LIVE (real worker + real Mailpit; a paused campaign sends nothing for a window while an unpaused control does; a Control + worker restart while paused; a cancel of a paused campaign)"; hr
+# Per-campaign pause and resume (send_managed_0031). Fresh tenants, each with its own campaign. Asserts that after a pause the SINK's count for the
+# campaign, its item states and its job_events do not move for a window longer than the dispatch tick plus the longest send delay, while an unpaused
+# control campaign in the same window IS sent; that every recipient ends with exactly one message after the resume; that the pause survives a stop and
+# start of the Control and a restart of the worker; and that a cancel of a paused campaign cancels its unclaimed items and releases the pause. It also
+# restarts the Control and the worker (like SUITE 13), so it runs after every suite that needs them up throughout. Sourced so it shares PASS/FAIL/ok/bad,
+# $DC/$PSQL/$PLTOK and phase3's pool/account fixtures.
+# shellcheck disable=SC1091
+source tests/harness/phase14_pause.sh
 
 hr
 echo "HARNESS RESULT: $PASS passed, $FAIL failed"

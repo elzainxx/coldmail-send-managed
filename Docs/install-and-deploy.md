@@ -953,7 +953,7 @@ failures**: some sends get the new treatment, some don't, until the roll complet
 | Skew | Safe? | Why |
 |---|---|---|
 | New schema, old Control | **Yes** | Additive-only; the old binary ignores what it doesn't know. This is the window you deploy through. |
-| Old schema, new Control | **No** | A missing config key is a fatal startup error. Migrate first — this is why the order is fixed. |
+| Old schema, new Control | **No** | A missing config key is a fatal startup error, and since `send_managed_0031` the claim queries name `send_managed.campaign_pauses`, so a new Control on a schema without it claims nothing (every tick errors). Migrate first — this is why the order is fixed. |
 | New Control, old workers | **Yes** | Unknown frames ignored, unknown fields ignored, `box_version` is observability not a gate. Expect mixed behavior mid-roll, not failures. |
 | Old Control, new workers | **Yes** | Same tolerance in the other direction. |
 | Two Controls **dispatching** at once | **Never** | The singleton advisory lock prevents it. At startup the second exits after a bounded wait; if a running Control *loses* the lock it pauses dispatch and re-attempts acquisition, so at most one process is ever entitled to dispatch. Two Control *processes* can therefore briefly coexist during a lock handover — one of them dispatching nothing. Serialize deploys so they don't fight over it. |

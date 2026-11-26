@@ -18,7 +18,8 @@ import (
 // This test ENUMERATES tables dynamically from pg_tables, so a table added in a later phase
 // WITHOUT grants FAILS here rather than being silently skipped. Each table's expected privilege
 // set is derived from its class:
-//   - append-only (job_events): INSERT, SELECT           (no UPDATE, no DELETE)
+//   - append-only (job_events, account_events, campaign_events): INSERT, SELECT   (no UPDATE, no DELETE)
+//   - existence-only (campaign_pauses): INSERT, SELECT, DELETE   (a row IS the pause; never UPDATEd)
 //   - write-once  (send_logs) : INSERT, SELECT, DELETE   (no UPDATE; DELETE = Phase 7 retention)
 //   - bootstrap   (schema_migrations): SELECT             (owned by send_managed_0000; module reads it)
 //   - normal      (everything else)  : SELECT, INSERT, UPDATE, DELETE
@@ -58,7 +59,7 @@ func TestGrantsInvariant(t *testing.T) {
 
 	// Anti-vacuity: the schema must actually have the Phase 1 feature tables, or this test is
 	// meaningless. Assert the known set is present (a superset check — later phases add more).
-	mustHave := []string{"account_events", "accounts", "boxes", "config", "job_events", "jobs", "pools", "schema_migrations", "send_logs"}
+	mustHave := []string{"account_events", "accounts", "boxes", "campaign_events", "campaign_pauses", "config", "job_events", "jobs", "pools", "schema_migrations", "send_logs"}
 	present := map[string]bool{}
 	for _, tn := range tables {
 		present[tn] = true
@@ -88,6 +89,10 @@ func expectedPrivs(table string) []string {
 		return []string{"INSERT", "SELECT"}
 	case "account_events": // Phase 2 append-only account audit sink (send_managed_0014)
 		return []string{"INSERT", "SELECT"}
+	case "campaign_events": // send_managed_0031 append-only campaign audit sink (pause / resume / released_by_cancel)
+		return []string{"INSERT", "SELECT"}
+	case "campaign_pauses": // send_managed_0031: a pause is a ROW'S EXISTENCE (INSERT pauses, DELETE resumes), never edited: no UPDATE
+		return []string{"DELETE", "INSERT", "SELECT"}
 	case "send_logs": // write-once, DELETE for the Phase 7 retention sweep
 		return []string{"DELETE", "INSERT", "SELECT"}
 	case "schema_migrations": // bootstrap-owned (send_managed_0000); module reads only

@@ -20,7 +20,7 @@ Start at the [root README](../README.md) if you have not already.
 | [`go-live-checklist.md`](./go-live-checklist.md) | What must be confirmed before the first live deployment — each item with a real status (done with evidence, or owner-only) — and the **real-provider smoke test**, the first live send (written, deliberately not yet run). | — |
 | [`future-work.md`](./future-work.md) | What is deliberately **not** built, why it was deferred, and the known defects that are flagged rather than fixed. | — |
 | [`open-decisions.md`](./open-decisions.md) | Every ruling in force since the fork, with its evidence. **Zero open.** | — |
-| [`adr/`](./adr/) | Architecture decision records, 0000 (template) and 0001–0014. Append-only; superseding writes a new ADR. | — |
+| [`adr/`](./adr/) | Architecture decision records, 0000 (template) and 0001–0017. Append-only; superseding writes a new ADR. | — |
 | [`history/`](./history/README.md) | Provenance: locked phase specs, the frozen phase-0–10 ledger, the build record, merged-away documents. [`history/MOVED-DOCS.md`](./history/MOVED-DOCS.md) maps every old path to its new home. | — |
 
 Machine-read inputs sit beside the documents they serve and are **not prose**:

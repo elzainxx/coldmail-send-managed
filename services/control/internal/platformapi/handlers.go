@@ -368,6 +368,12 @@ func (s *Server) handleDescribe(w http.ResponseWriter, r *http.Request) {
 			// COLUMN of the platform-owned job_items table, not an API request field, so it is advertised as a
 			// capability here rather than as a schema (describe publishes no request schemas).
 			"plain_text_alternative": true,
+			// Per-campaign pause and resume (send_managed_0031), additive: POST /v1/pause holds ONE campaign's
+			// unclaimed items without changing any item's state, POST /v1/resume lets it continue, and the
+			// campaign report's `paused` says which. A client that does not see this key must not call the routes
+			// (an older module answers them 404). Distinct from the operator-wide dispatch rung, which has no
+			// capability because it is not a tenant's to use.
+			"campaign_pause_resume": true,
 		},
 		"pricing": map[string]any{
 			"currency": "credits",

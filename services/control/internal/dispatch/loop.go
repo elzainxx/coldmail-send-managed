@@ -18,13 +18,20 @@ import (
 // a user_id predicate and a batch LIMIT. It sets ONLY state/lease/updated_at (no account, no worker)
 // — worker/account are resolved per job afterward (§1.3), so a job can legally sit `assigned` with
 // both assigned_account_id and assigned_box_id NULL between TXN 1 and TXN 2.
+//
+// PAUSED CAMPAIGNS (send_managed_0031, POST /v1/pause): the anti-join on campaign_pauses is the pause check, in the
+// SAME statement that claims, exactly as claimQuery's (see there for why it is paired with the
+// claimedCampaignPausedNow re-check that claimForUser runs before it commits). The statement keeps its three
+// parameters ($1 user, $2 grant, $3 lease seconds).
 const claimForUserQuery = `
 WITH claimed AS (
-    SELECT id FROM send_managed.jobs
-    WHERE state = 'queued' AND next_attempt_at <= NOW() AND user_id = $1
-      AND cancel_requested_at IS NULL
-    ORDER BY next_attempt_at ASC, created_at ASC
-    FOR UPDATE SKIP LOCKED
+    SELECT j.id FROM send_managed.jobs j
+    WHERE j.state = 'queued' AND j.next_attempt_at <= NOW() AND j.user_id = $1
+      AND j.cancel_requested_at IS NULL
+      AND NOT EXISTS (SELECT 1 FROM send_managed.campaign_pauses cp
+                       WHERE cp.campaign_id = j.campaign_id AND cp.user_id = j.user_id)
+    ORDER BY j.next_attempt_at ASC, j.created_at ASC
+    FOR UPDATE OF j SKIP LOCKED
     LIMIT $2
 )
 UPDATE send_managed.jobs
@@ -264,8 +271,10 @@ func (d *Dispatcher) snapshotActiveUsers(ctx context.Context) ([]string, error) 
 	ctx, cancel := context.WithTimeout(ctx, 10*time.Second)
 	defer cancel()
 	rows, err := d.db.Query(ctx,
-		`SELECT DISTINCT user_id FROM send_managed.jobs
-		  WHERE state='queued' AND next_attempt_at <= NOW() AND cancel_requested_at IS NULL`)
+		`SELECT DISTINCT j.user_id FROM send_managed.jobs j
+		  WHERE j.state='queued' AND j.next_attempt_at <= NOW() AND j.cancel_requested_at IS NULL
+		    AND NOT EXISTS (SELECT 1 FROM send_managed.campaign_pauses cp
+		                     WHERE cp.campaign_id = j.campaign_id AND cp.user_id = j.user_id)`)
 	if err != nil {
 		return nil, err
 	}
@@ -313,6 +322,16 @@ func (d *Dispatcher) claimForUser(ctx context.Context, userID string, grant, job
 	}
 	if err := rows.Err(); err != nil {
 		return nil, err
+	}
+	rows.Close() // the transaction's connection must be free before the re-check below uses it
+	// A pause that committed after this claim statement's snapshot was taken is honoured by rolling the whole
+	// claim back (the deferred Rollback), never by committing it: see claimedCampaignPausedNow.
+	paused, err := claimedCampaignPausedNow(ctx, tx, jobs)
+	if err != nil {
+		return nil, err
+	}
+	if paused {
+		return nil, nil
 	}
 	if err := tx.Commit(ctx); err != nil {
 		return nil, err

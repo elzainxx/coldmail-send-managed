@@ -58,6 +58,7 @@ If `/readyz` is clean, the health snapshot tells you which tree to open:
 | What you see | Go to |
 |---|---|
 | `queue.queued` is large and `dispatch.sends_last_window` is 0 | [Everything is queued and nothing is sending](#everything-is-queued-and-nothing-is-sending) |
+| ONE tenant's campaign is queued and not sending while every other tenant sends normally | [One campaign is queued and not sending: is it paused?](#one-campaign-is-queued-and-not-sending-is-it-paused) |
 | `queue.waiting_for_capacity` > 0, or a pool with `"headroom":"exhausted"` | [Pool exhausted / waiting for capacity](#pool-exhausted--waiting-for-capacity) |
 | `queue.failed` is growing | [A job ended `failed`: which reason?](#a-job-ended-failed-which-reason) |
 | `accounts.quarantined` > 0 | [An account got quarantined](#an-account-got-quarantined) |
@@ -735,6 +736,45 @@ Also new on this surface: `queue.cancelled` in `GET /v1/admin/health` counts ite
 campaign was cancelled finishes and reports normally; if its attempt fails it ends `cancelled` rather than
 being retried. Nothing for an operator to repair — it is the platform's decision, recorded as one `job_events`
 row per item.
+
+---
+
+## One campaign is queued and not sending: is it paused?
+
+`send_managed_0031` lets the platform **pause one campaign** (`POST /v1/pause`) and resume it (`POST /v1/resume`); see [`api-contract.md`](./api-contract.md#pause-and-resume-a-campaign-post-v1pause-post-v1resume--send_managed_0031-additive)
+for what it promises. A paused campaign looks, from the health endpoint, like queued work that is not moving — for **one tenant only**, while every other tenant sends normally. It is **not** the operator's
+dispatch rung: that is [`dispatch_mode`](#step-2--is-dispatch-switched-off-and-at-which-rung) and stops **everyone**. The two are independent, and the campaign report shows both (`paused` is this campaign's,
+`dispatch_paused` the rung's).
+
+```bash
+# Which campaigns are paused right now, for whom, since when, and how much of each is still waiting?
+psql "$DSN" -c "SELECT p.campaign_id, p.user_id, p.paused_at,
+                       count(*) FILTER (WHERE j.state = 'queued')                  AS queued,
+                       count(*) FILTER (WHERE j.state IN ('assigned','sending'))   AS in_flight,
+                       count(*) FILTER (WHERE j.state IN ('sent','failed','bounced','cancelled')) AS terminal
+                  FROM send_managed.campaign_pauses p
+                  LEFT JOIN send_managed.jobs j ON j.campaign_id = p.campaign_id AND j.user_id = p.user_id
+                 GROUP BY p.campaign_id, p.user_id, p.paused_at ORDER BY p.paused_at"
+# The audit of every pause / resume / cancel-release (one row per CHANGE; a no-op writes none):
+psql "$DSN" -c "SELECT seq, campaign_id, action, actor, request_id, created_at FROM send_managed.campaign_events ORDER BY seq DESC LIMIT 20"
+```
+
+What to know:
+
+- **It is deliberate, and nothing is lost.** The items keep their states (still `queued`); in-flight ones finished and reported as usual; nothing is claimed for the campaign until the platform resumes it. A restart of the
+  Control or of a worker does **not** clear it — the pause is a row in the database.
+- **There is no dial and no expiry.** A pause holds until the platform resumes or cancels the campaign. A paused campaign also keeps its tenant's one active-campaign slot (a different campaign for that tenant is
+  refused `409 user_campaign_active`) until it is resumed or cancelled.
+- **Do not clear it with SQL.** The right way is the platform's `POST /v1/resume` (or `POST /v1/cancel`), which write the audit row. If the platform is gone and a campaign must be released, the supported
+  hand-edit is the one below, and it is **your** audit record to keep (it leaves no `campaign_events` row):
+
+```bash
+# Last resort, platform unreachable: release ONE paused campaign. Check the row first (the query above), then:
+psql "$DSN" -c "DELETE FROM send_managed.campaign_pauses WHERE campaign_id = '<campaign-id>' AND user_id = '<tenant-id>'"
+# The dispatcher claims its queued items on the next tick (dispatch_tick_interval_ms); no restart is needed.
+```
+
+- **A campaign that is paused AND under a paused rung** (`dispatch_paused: true`) resumes sending only when **both** are cleared: resuming the campaign never raises the operator's rung, and raising the rung never clears a campaign's pause.
 
 ---
 

@@ -99,7 +99,7 @@ func TestRunnerLifecycle(t *testing.T) {
 	// the migration chain — it grows as later phases add 0015+.
 	wantChain := []string{"0000", "0001", "0002", "0003", "0004", "0005", "0006", "0007",
 		"0008", "0009", "0010", "0011", "0012", "0013", "0014", "0015", "0016", "0017", "0018", "0019",
-		"0020", "0021", "0022", "0023", "0024", "0025", "0026", "0027", "0028", "0029", "0030"}
+		"0020", "0021", "0022", "0023", "0024", "0025", "0026", "0027", "0028", "0029", "0030", "0031"}
 
 	// --- Apply ---
 	if err := r.Up(ctx); err != nil {
@@ -149,6 +149,8 @@ func TestRunnerLifecycle(t *testing.T) {
 	assertCancelAndAttemptCapMigrations(t, admin)
 	// send_managed_0029 / 0030 (Phase 3 close-out B1, B3): the worker reconnect dials, the nullable plain-text column.
 	assertReconnectAndTextMigrations(t, admin)
+	// send_managed_0031 (per-campaign pause and resume): the pause table, the append-only audit sink, the lock-key function.
+	assertCampaignPauseMigration(t, admin)
 	// Phase 8 Chunk 5's seventeen content-variation config seeds — anti-vacuity that they landed
 	// (amended from fourteen, P8-OD-1 RULED-WIDEN: css_magnitude_px/zero_width_rate/user_agent_rate).
 	for _, key := range []string{
@@ -372,6 +374,10 @@ func TestRunnerLifecycle(t *testing.T) {
 			if !configKeyExists(t, admin, "dispatch_enabled") {
 				t.Fatal("after Down 0025: dispatch_enabled is GONE — 0025's down must remove exactly its own row; sweeping up the retained boolean leaves a reverted system with no dispatch kill-switch at all")
 			}
+		}
+		// 0031's down: the pause table, the audit sink, their trigger and the lock-key function are gone, and no job column was touched.
+		if v == "0031" {
+			assertCampaignPauseDown(t, admin)
 		}
 		// 0030's down: the column and its CHECK are gone. 0029's down: exactly its three rows are gone and 0028's two
 		// neighbours (the attempt cap, seeded just before) are NOT swept up with them.

@@ -462,15 +462,15 @@ func (h *OutcomeHandler) writeSendLog(ctx context.Context, tx pgx.Tx, jobID, smt
 	// what the worker was handed. Date is send-time; send_logs records the attempt time — acceptable
 	// (the header Date lives in the message; send_logs is a debug record, Phase 1 #28).
 	var recipient, subject, body string
-	var replyTo *string
+	var replyTo, unsubscribeURL *string
 	var fromAddr string
 	var fromName *string
 	err := tx.QueryRow(ctx,
-		`SELECT j.recipient_email, j.rendered_subject, j.rendered_body, j.reply_to,
+		`SELECT j.recipient_email, j.rendered_subject, j.rendered_body, j.reply_to, j.unsubscribe_url,
 		        a.from_address, a.from_name
 		 FROM send_managed.jobs j
 		 LEFT JOIN send_managed.accounts a ON a.id = j.assigned_account_id
-		 WHERE j.id = $1`, jobID).Scan(&recipient, &subject, &body, &replyTo, &fromAddr, &fromName)
+		 WHERE j.id = $1`, jobID).Scan(&recipient, &subject, &body, &replyTo, &unsubscribeURL, &fromAddr, &fromName)
 	if err != nil {
 		return err
 	}
@@ -483,6 +483,11 @@ func (h *OutcomeHandler) writeSendLog(ctx context.Context, tx pgx.Tx, jobID, smt
 		rt = *replyTo
 	}
 	headers := buildHeaders(fn, fromAddr, recipient, subject, rt, messageIDFor(jobID, fromAddr), time.Now().UTC())
+	// The List-Unsubscribe pair (Phase 5 S4), so the debug record lists the headers the message carried. A value the builder
+	// refuses was never pushed (resolveAndPush refuses it first), so there is nothing to record for it.
+	if unsub, refusal := listUnsubscribeHeaders(unsubscribeURL); refusal == nil {
+		mergeHeaders(headers, unsub)
+	}
 
 	_, err = tx.Exec(ctx,
 		`INSERT INTO send_managed.send_logs

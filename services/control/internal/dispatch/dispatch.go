@@ -244,7 +244,7 @@ SET state = 'assigned',
     lease_expires_at = NOW() + make_interval(secs => $2),
     updated_at = NOW()
 WHERE id IN (SELECT id FROM claimed)
-RETURNING id, user_id, campaign_id, recipient_email, rendered_subject, rendered_body, rendered_text, reply_to`
+RETURNING id, user_id, campaign_id, recipient_email, rendered_subject, rendered_body, rendered_text, reply_to, unsubscribe_url`
 
 // claimedJob is the row the claim returns.
 type claimedJob struct {
@@ -256,6 +256,10 @@ type claimedJob struct {
 	body       string
 	text       *string // rendered_text: the optional plain-text alternative (NULL when the platform wrote none)
 	replyTo    *string
+	// unsubscribeURL: the per-recipient https link (send_managed.jobs.unsubscribe_url, frozen at run from the platform's
+	// public.job_items.unsubscribe_url; NULL when the platform wrote none). Set, it becomes the List-Unsubscribe pair
+	// (headers.go listUnsubscribeHeaders); NULL, the message carries neither header.
+	unsubscribeURL *string
 }
 
 // selectedAccount is the trivially-selected sending account for a job's pool (§5.1).
@@ -339,6 +343,20 @@ func (d *Dispatcher) TryDispatch(ctx context.Context) (string, error) {
 // threaded through to selectAccountForJob so a job-loop of N claimed jobs does not re-read
 // send_managed.config N times in a single tick.
 func (d *Dispatcher) resolveAndPush(ctx context.Context, job claimedJob, workerID string, cfg Config) (bool, error) {
+	// 1b) The List-Unsubscribe pair (Phase 5 S4, ADR-0019), built and checked BEFORE any account is consumed. A job without an
+	// unsubscribe_url builds nothing and nothing here changes for it. A job whose stored value cannot go into a header (the
+	// CHECK on the column already refuses such a value, so this is the second line of defence, and it is also stricter about
+	// what one header LINE can carry) is requeued under the existing header_injection reason family, never sent without its
+	// link and never sent with an edited one: and it is refused HERE because consuming an account is a spent daily slot even
+	// when the job requeues (eligibility.go). The log line names the job and the slug, never the URL (it holds a per-recipient
+	// capability).
+	unsubHeaders, refusal := listUnsubscribeHeaders(job.unsubscribeURL)
+	if refusal != nil {
+		log.Printf("dispatch: job %s has an unsendable unsubscribe_url (%s) — requeued, not sent (header guard)", job.id, refusal.reason)
+		d.requeue(ctx, job.id, "header_injection:unsubscribe_url")
+		return false, nil
+	}
+
 	// 2) Resolve the job's pool chain (Chunk 4 wires dedicated-first/shared-fallback; Chunks 1-3
 	// use the trivial single-pool chain below) and atomically CONSUME an eligible account from the
 	// first pool that has one (§3/§7, THE double-booking core — accountConsume increments
@@ -398,6 +416,7 @@ func (d *Dispatcher) resolveAndPush(ctx context.Context, job claimedJob, workerI
 
 	msgID := messageIDFor(job.id, acct.fromAddress)
 	headers := buildHeaders(fromName, acct.fromAddress, job.recipient, job.subject, replyTo, msgID, sentAt)
+	mergeHeaders(headers, unsubHeaders) // nil (no unsubscribe_url) adds nothing
 
 	pj := workerproto.PushJob{
 		Type:      workerproto.TypePushJob,
@@ -490,7 +509,7 @@ func (d *Dispatcher) claimOne(ctx context.Context, workerID string, jobMaxProces
 	}
 	var j claimedJob
 	err = tx.QueryRow(ctx, claimQuery, workerID, jobMaxProcessingTimeSec).
-		Scan(&j.id, &j.userID, &j.campaignID, &j.recipient, &j.subject, &j.body, &j.text, &j.replyTo)
+		Scan(&j.id, &j.userID, &j.campaignID, &j.recipient, &j.subject, &j.body, &j.text, &j.replyTo, &j.unsubscribeURL)
 	if err == pgx.ErrNoRows {
 		return claimedJob{}, false, tx.Commit(ctx) // nothing queued; commit the (no-op) tx
 	}

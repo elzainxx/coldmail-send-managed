@@ -784,6 +784,22 @@ psql "$DSN" -c "DELETE FROM send_managed.campaign_pauses WHERE campaign_id = '<c
 
 ---
 
+## A message went out without `List-Unsubscribe`, or a job keeps requeueing on `header_injection:unsubscribe_url`
+
+The pair (`List-Unsubscribe`, `List-Unsubscribe-Post`) is on a message **only** when the platform wrote a link for that recipient (`public.job_items.unsubscribe_url`), and it is copied at `POST /v1/run`, once (ADR-0019, `api-contract.md` "The per-recipient unsubscribe link").
+
+```bash
+# What the module froze for one item, and what the debug record says the message carried (7 days):
+psql "$DSN" -c "SELECT id, state, unsubscribe_url IS NOT NULL AS has_link, last_error_message FROM send_managed.jobs WHERE job_item_id='<item-id>'"
+psql "$DSN" -c "SELECT headers->>'List-Unsubscribe' AS lu, headers->>'List-Unsubscribe-Post' AS post FROM send_managed.send_logs WHERE job_id='<job-id>'"
+```
+
+- **No header, `has_link` false:** the platform wrote no link for that item at run time. This module cannot add one; look at the platform (its unsubscribe configuration and the item), not here. A link written to the platform's row **after** the run is not picked up: the value is frozen.
+- **`POST /v1/run` answered `400 validation_failed` for an item that has a link:** the value broke `jobs_unsubscribe_url_check` (not https, whitespace, `<`, `>`, a control character, or over 2000 characters). Nothing was written; fix the platform's value and run again.
+- **The job stays `queued` and its `last_error_message` begins `header_injection:unsubscribe_url`:** the stored value passed the CHECK but cannot go into one header line (non-ASCII, or longer than 978 characters; `future-work.md` M2-FW-9). It is retried every tick and **never sent without its link or with an edited one**; no account slot is spent on it. The frozen value cannot be repaired in place (the job already exists, so a changed platform row is never re-read): stop the campaign with `POST /v1/cancel`, and the platform's remedy is a new item with a shorter link. The log line `has an unsendable unsubscribe_url` names the job and the reason, never the URL.
+
+---
+
 ## A worker died
 
 ### What recovers automatically — usually everything

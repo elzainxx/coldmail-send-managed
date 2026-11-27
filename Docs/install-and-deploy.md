@@ -121,8 +121,11 @@ psql "$MIGRATE_DATABASE_URL" -c "\d public.users" -c "\d public.job_items"
 If either is missing, stop — deploy the platform schema first. The preflight will refuse to migrate
 without them.
 
-> **Also confirm the column shapes**, not just existence. The preflight deliberately checks
-> existence only (a column-level check would false-fail every time the platform adds an unrelated
+> **Also confirm the column shapes**, not just existence. The preflight checks that both tables
+> exist and, by name, the three `public.job_items` columns the module's own statements name
+> (`rendered_text`, `status`, `unsubscribe_url`: the platform's migrations that add them, the last
+> one `platform_0017`, must run BEFORE this module's migrations); it deliberately checks nothing
+> else (a wider column-level check would false-fail every time the platform adds an unrelated
 > column). The shapes the module assumes are in go-live checklist item 2. A mismatch found after
 > migrating is much more expensive than one found now.
 
@@ -953,8 +956,8 @@ failures**: some sends get the new treatment, some don't, until the roll complet
 | Skew | Safe? | Why |
 |---|---|---|
 | New schema, old Control | **Yes** | Additive-only; the old binary ignores what it doesn't know. This is the window you deploy through. |
-| Old schema, new Control | **No** | A missing config key is a fatal startup error, and since `send_managed_0031` the claim queries name `send_managed.campaign_pauses`, so a new Control on a schema without it claims nothing (every tick errors). Migrate first — this is why the order is fixed. |
-| New Control, old workers | **Yes** | Unknown frames ignored, unknown fields ignored, `box_version` is observability not a gate. Expect mixed behavior mid-roll, not failures. |
+| Old schema, new Control | **No** | A missing config key is a fatal startup error, and since `send_managed_0031` the claim queries name `send_managed.campaign_pauses` (and since `send_managed_0032` the column `send_managed.jobs.unsubscribe_url`), so a new Control on a schema without them claims nothing (every tick errors). Migrate first — this is why the order is fixed. |
+| New Control, old workers | **Yes** | Unknown frames ignored, unknown fields ignored, `box_version` is observability not a gate. Expect mixed behavior mid-roll, not failures. (The `List-Unsubscribe` pair needs no worker change: the worker already writes every header the Control hands it, and a test pins it.) |
 | Old Control, new workers | **Yes** | Same tolerance in the other direction. |
 | Two Controls **dispatching** at once | **Never** | The singleton advisory lock prevents it. At startup the second exits after a bounded wait; if a running Control *loses* the lock it pauses dispatch and re-attempts acquisition, so at most one process is ever entitled to dispatch. Two Control *processes* can therefore briefly coexist during a lock handover — one of them dispatching nothing. Serialize deploys so they don't fight over it. |
 | Two migrators at once | **Prevented** | The runner holds an advisory lock; the second waits. |

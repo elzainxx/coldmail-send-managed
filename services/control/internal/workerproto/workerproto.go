@@ -121,8 +121,13 @@ type Send struct {
 	// at least one non-whitespace character) => the worker builds a multipart/alternative message, the
 	// text/plain part FIRST and the text/html Body LAST. Absent => the single text/html message it has always
 	// built, byte for byte: omitempty, so a push_job without text is the same frame an older Control sent.
-	Text    string            `json:"text,omitempty"`
-	Headers map[string]string `json:"headers"` // the §8 minimum guaranteed set the Control built
+	Text string `json:"text,omitempty"`
+	// Headers is the §8 minimum guaranteed set the Control built, plus — only for a job whose unsubscribe_url is set (Phase 5 S4,
+	// ADR-0019) — exactly two more entries, `List-Unsubscribe: <URL>` and `List-Unsubscribe-Post: List-Unsubscribe=One-Click`
+	// (RFC 8058). The worker writes one line per entry (after the §8 set and before MIME-Version unless a header-style stage
+	// reorders them, which may MOVE a header and never changes one), and no content-variation stage adds, removes, rewrites or
+	// repeats them. A job without the column set carries neither entry, so such a frame is the one an older Control sent.
+	Headers map[string]string `json:"headers"`
 }
 
 // SMTP carries the connection + the decrypted plaintext credential for ONE send (§2.3). secret

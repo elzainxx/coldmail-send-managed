@@ -31,18 +31,40 @@ The ⏳ items are also collected, with why only the owner can do them, in the ow
 | # | Item | Status | Evidence — or what only you can do |
 |---|---|---|---|
 | 1 | Set `default_shared_pool_id` | ⏳ | Needs the real pool and real accounts on the live deployment. Mechanism proven: `tests/harness/phase3_send.sh` sets it and delivers end to end through a real worker (SUITE 9, run 42633655325). |
-| 2 | Confirm the real `public.users` / `public.job_items` shapes | ⏳ | Needs the real platform schema. The pre-flight (`db/preflight/check_platform_tables.sql`) checks existence only, by design; the assumed shape is recorded in [ADR-0007](./adr/ADR-0007-assumed-platform-table-shapes.md). |
+| 2 | Confirm the real `public.users` / `public.job_items` shapes | ⏳ | Needs the real platform schema. The pre-flight (`db/preflight/check_platform_tables.sql`) checks that both tables exist and that `public.job_items` has the three columns this module's statements name (`rendered_text`, `status`, `unsubscribe_url`), and nothing else, by design; the assumed shape is recorded in [ADR-0007](./adr/ADR-0007-assumed-platform-table-shapes.md) and below. |
 | 3 | Advisory-lock band and migration admin credential | ⏳ | Needs platform-side confirmation. The band is registered in [architecture](./architecture.md#advisory-lock-key-registry) (OD-10). |
 | 4 | KMS/IAM separation — platform roles hold no Decrypt | ⏳ | Needs the real cloud IAM policy; **no automated re-check exists**. The code-level half is done: [ADR-0006](./adr/ADR-0006-brain-sole-decryptor.md), and SUITE 5 proves the worker container cannot read key material (run 42633655325). |
 | 5 | Provision workers out-of-band | ⏳ | Needs the real worker hosts. Procedure proven on the dev stack: add and remove a worker (Stage 11 steps 3–4, `b103980`); a revoked worker is refused on its next connect. |
-| 6 | Promote auto-quarantine / auto-pause to `enforce` | ⏳ | **Deliberately post-launch**, after an observation window of real traffic — it cannot be done before there is traffic. Mechanism: [ADR-0014](./adr/ADR-0014-every-autonomous-mutator-gets-a-shadow-ladder.md); both ladders driven live in Stage 10 steps 3–4 (`6d773ba`). |
+| 6 | Promote auto-quarantine / auto-pause to `enforce` | ⏳ | **Deliberately post-launch and dated by the owner: L+14 at the earliest** (L+21 if tuned first), after reading the shadow rows of real traffic — see [the calendar](#owner-decisions-and-the-launch-day-calendar). Mechanism: [ADR-0014](./adr/ADR-0014-every-autonomous-mutator-gets-a-shadow-ladder.md); both ladders driven live in Stage 10 steps 3–4 (`6d773ba`). |
 | 7 | Accounts are pre-warmed | ⏳ | Needs real mailboxes on real domains with real reputation. The module has no ramp logic by design ([future-work §1](./future-work.md)). |
 | 8 | Back up the master key and run the recovery drill | ⏳ | Needs the real key and real off-host storage — the one unrecoverable loss. The restore drill is proven on the dev stack **by a decrypt, not a clean boot** (Stage 11 step 1, `d158119`), and rotation both ways (`ff83bac`). |
 | 9 | Module vulnerabilities | ✅ cleared 2026-11-07 · ⏳ re-run on pilot day | `GO-2026-5004` / `-5970` cleared by moving the builder to `golang:1.26-alpine` (`4640dfb`): `govulncheck` 0 live call paths in all four Go modules. The advisory database moves, so only a run on the day can say it is still clean. |
 | 10 | Wire monitoring; the webhook needs a poller | ⏳ | Your uptime monitor, cron entry, webhook receiver and log shipping. Mechanism proven: all three alert conditions fire and are cross-checked (Stage 10 steps 6–7, `bfb3910`). |
 | 11 | Real-provider smoke test | ⏳ | Real provider, real sending reputation. The procedure is written (below) and **deliberately not run**. |
-| 12 | Promote `retention_mode` to `enforce` | ⏳ | A required config flip on the real deployment, after confirming `debug_log_retention_days` against your own privacy commitments. Mechanism: ADR-0014 / `c300fe6` (`send_managed_0026`). |
+| 12 | Promote `retention_mode` to `enforce` | ⏳ | A required config flip on the real deployment, **dated by the owner: L+14, after reading its shadow count** (`debug_log_retention_days` is decided: 7) — see [the calendar](#owner-decisions-and-the-launch-day-calendar). Mechanism: ADR-0014 / `c300fe6` (`send_managed_0026`). |
+| 13 | Keep the module on the private network; TLS ends at the platform's edge | ⏳ | Needs the real deployment's network layout. Recorded by the owner (2026-11-27); the platform side is in its `Docs/install.md`. See [item 13](#13-keep-the-module-private-tls-ends-at-the-platforms-public-edge). |
 | PF | Final pre-flight | see [its own table](#final-pre-flight-run-immediately-before-flipping-live-traffic-on) | |
+
+## Owner decisions and the launch-day calendar
+
+**L is launch day**: the day the first real (non-test) message is sent. These are the owner's rulings of **2026-11-27**, recorded as DECIDED (ledger rows `M2-OWN-1` to `M2-OWN-5` in [`open-decisions.md`](./open-decisions.md));
+nothing in this repository changed behaviour for them, and each date is a step an operator takes, with the evidence to read first. A promotion is one `PUT /v1/admin/config/<key> {"value":"enforce"}`: no
+redeploy, no restart, reversible by writing `shadow` back.
+
+| When | Decided | The owner's reason (one line) | The step, and what to read first |
+|---|---|---|---|
+| **L** (before the first real send) | `debug_log_retention_days` = **7** | It matches the locked 7-day body retention. | `GET /v1/admin/config/debug_log_retention_days` reads `{"v":7}`. The seeded value **is** 7 (`send_managed_0010`: value and `default_value`; asserted by `TestRunnerLifecycle`), so there is no migration: only the read-back. |
+| **L+14** | `retention_mode` → `enforce` | Promote only after reading what the sweep would delete: the first enforcing sweep drops everything past the window at once. | Read the `retention_shadow_would_delete` count (item 12), then promote and verify the next tick. |
+| **L+14** at the earliest | `autoquarantine_mode` and `autopause_mode` → `enforce`, each its own reviewed write | Give a safeguard a real-traffic window before it acts on a real account. | After 14 days of real traffic read the shadow rows (`account_events`, `shadow_would_quarantine` / `shadow_would_pause`). **No false positive:** promote. **Any false positive:** tune first (`quarantine_threshold`, `status_score_weights`, `throttle_pause_seconds`), observe **7 more days** (L+21 at the earliest), read again, then promote (item 6). |
+| **L+28** | `account_purge_mode` (14 days after the previous promotion) | Same rule: one dial at a time, each after reading its own shadow count. | **Not a dial of this module** (no account purge here: the key is in no migration, in `config-manifest.txt` or in code). Recorded so the calendar is complete; the dial belongs to the component that has it. |
+| — | A campaign-expiry window of 30 days | — | **Not applicable here**: this module has no campaign-expiry key and never expires a job by age (a job ends by sending, failing, or `POST /v1/cancel`). The platform's record assigns the decided 30 days to module 3's `campaign_expiry_sec`. |
+
+**The consequence of the retention date, accepted with it.** Until L+14 the sweep is at `shadow`, so `send_logs` (recipient address, subject, body, headers, SMTP response) keeps rows older than 7 days; the 7-day
+window is kept from the first enforcing sweep on, and that sweep deletes the backlog (bounded per tick by `retention_delete_batch_size` × `maxSweepBatchesPerTick`). Any statement to customers about this module's
+debug record has to say so (the platform's disclosure texts are drafted in its P8). `CLAUDE.md` Rule 7 keeps calling the promotion a REQUIRED go-live step: it still is, with this date.
+
+**`CLAUDE.md` status block.** The owner accepted the differences between the status block of `CLAUDE.md` and the tree (for example its Rule 1 parenthetical says 59 config keys where the migration lifecycle test
+asserts 62). The rules are unchanged and `CLAUDE.md` is not edited by this change (Rule 8: it changes only by a deliberate, reviewed PR).
 
 ## Evidence already recorded in this repository
 
@@ -92,14 +114,15 @@ sees) — it does not fail loudly, which means it is easy to forget.
 > **Status: ⏳ owner-only.** Needs the real platform schema, which this repository cannot see. Pre-flight checks existence only, by design; the assumed shape is [ADR-0007](./adr/ADR-0007-assumed-platform-table-shapes.md).
 
 **Why it blocks:** the module's pre-flight (`db/preflight/check_platform_tables.sql`) checks table
-**existence only**, deliberately (a column-level check would false-fail every time the platform
-legitimately adds an unrelated column). It does NOT verify the actual column set the module's
-FKs/reads assume.
+**existence** and, by name, the three `public.job_items` columns the module's own statements name
+(`rendered_text`, `status`, `unsubscribe_url`), deliberately and no more (a wider column-level check would
+false-fail every time the platform legitimately adds an unrelated column). It does NOT verify the actual
+column set the module's FKs/reads assume beyond those three.
 
 **Assumed shape** (ADR-0007; verify against the real platform schema before the first live
 migration run):
 - `public.users(id uuid PRIMARY KEY, ...)`
-- `public.job_items(id uuid PRIMARY KEY, campaign_id uuid, user_id uuid, recipient_email text, rendered_subject text, rendered_body text, rendered_text text NULL (Phase 3 close-out B3: the optional plain-text part; the pre-flight REQUIRES this column), reply_to text, status text (read by `POST /v1/run`, which refuses the value `cancelled`: ADR-0018; the pre-flight REQUIRES this column too), created_at timestamptz, ...)`
+- `public.job_items(id uuid PRIMARY KEY, campaign_id uuid, user_id uuid, recipient_email text, rendered_subject text, rendered_body text, rendered_text text NULL (Phase 3 close-out B3: the optional plain-text part; the pre-flight REQUIRES this column), unsubscribe_url text NULL (Phase 5 S4, ADR-0019: the per-recipient https link the module turns into `List-Unsubscribe` + `List-Unsubscribe-Post`; the platform's `platform_0017`; the pre-flight REQUIRES this column too), reply_to text, status text (read by `POST /v1/run`, which refuses the value `cancelled`: ADR-0018; the pre-flight REQUIRES this column as well), created_at timestamptz, ...)`
 
 **Action:** diff the real platform schema against the assumed shape above. If the platform's real
 columns differ (renamed, different type, additional NOT NULL constraints the module doesn't
@@ -197,7 +220,7 @@ surface (P9-A, RULED — Phase 9 §5.4a). Worker lifecycle is an out-of-band ope
 
 ## 6. Decide when to promote auto-quarantine — and auto-pause — from `shadow` to `enforce`
 
-> **Status: ⏳ owner-only, and deliberately post-launch** — it needs an observation window of real traffic, so it cannot be done before there is any. The mechanism is done: [ADR-0014](./adr/ADR-0014-every-autonomous-mutator-gets-a-shadow-ladder.md), with both ladders driven live in Stage 10 steps 3–4 (`6d773ba`).
+> **Status: ⏳ owner-only, and deliberately post-launch — DECIDED: after 14 days of real traffic (L+14), if the shadow rows show no false positive; otherwise tune and observe 7 more days (L+21 at the earliest), then promote** ([the calendar](#owner-decisions-and-the-launch-day-calendar)). It needs an observation window of real traffic, so it cannot be done before there is any. The mechanism is done: [ADR-0014](./adr/ADR-0014-every-autonomous-mutator-gets-a-shadow-ladder.md), with both ladders driven live in Stage 10 steps 3–4 (`6d773ba`).
 
 > **Since `send_managed_0026` (fix-plan item 13) this section covers TWO dials.** `autopause_mode`
 > joined `autoquarantine_mode` on the same `off`/`shadow`/`enforce` ladder, seeded `shadow` for the same
@@ -356,9 +379,9 @@ then a small real batch. It is written to be small, to addresses you control, an
 
 ---
 
-## 12. Promote `retention_mode` to `enforce` (REQUIRED — `send_logs` grows without bound until you do)
+## 12. Promote `retention_mode` to `enforce` (REQUIRED — DECIDED for L+14; `send_logs` grows without bound until you do)
 
-> **Status: ⏳ owner-only.** A required config flip on the real deployment. The mechanism is done: `send_managed_0026` / [ADR-0014](./adr/ADR-0014-every-autonomous-mutator-gets-a-shadow-ladder.md) (`c300fe6`); the sweep is asserted never to touch anything but `send_logs`.
+> **Status: ⏳ owner-only — DECIDED 2026-11-27: promote at L+14, after reading the shadow count** ([the calendar](#owner-decisions-and-the-launch-day-calendar)). A required config flip on the real deployment. The mechanism is done: `send_managed_0026` / [ADR-0014](./adr/ADR-0014-every-autonomous-mutator-gets-a-shadow-ladder.md) (`c300fe6`); the sweep is asserted never to touch anything but `send_logs`.
 
 **Why it blocks:** `send_managed_0026` (fix-plan item 13) seeds `retention_mode` at `shadow`, which
 means **the retention sweep deletes nothing**. It counts what it would drop and logs it; the rows stay.
@@ -378,9 +401,9 @@ it silent otherwise.
 
 **Do this:**
 
-1. Confirm `debug_log_retention_days` is the value you actually intend — this promotion makes it real
-   for the first time. Check it against your own privacy commitments, not just against a plausible
-   number.
+1. Confirm `debug_log_retention_days` reads **7**. That is the owner's decision (it matches the locked 7-day body
+   retention) and the seeded value, so there is nothing to change; this promotion is what makes it real for the
+   first time.
 2. Read the shadow line the sweep logs on every tick and note the count:
    ```
    retention: retention_shadow_would_delete — retention_mode="shadow", so NOTHING was deleted this
@@ -408,6 +431,15 @@ recipient-domain distribution and `smtp_response` text (the accepted V1 cost, Ph
 
 ---
 
+## 13. Keep the module private (TLS ends at the platform's public edge)
+
+> **Status: ⏳ owner-only.** The deployment's network layout. Recorded by the owner on 2026-11-27; the platform side, including the edge, is in the platform's `Docs/install.md` ("TLS ends at one public edge").
+
+**The line:** this module listens **only on the private network and is never exposed**. TLS terminates at the platform's public edge (a reverse proxy, Caddy with automatic HTTPS), which forwards the
+platform's own routes and nothing of this module's: the platform calls `quote` / `run` / `report` / `describe` / `cancel` / `pause` / `resume` over the private network with its service token (Domain A), and
+an operator reaches `/v1/admin/*` from the private network with the admin key (Domain B). The module has no TLS termination of its own on those two HTTP surfaces (the worker channel is mTLS on its own private port).
+**Check** on the real deployment: from outside the private network, no port of this module answers (`:8080` the HTTP surfaces, `:8443` and `:8444` the worker channel).
+
 ## Order of operations (recommended)
 
 1. **Before the first live migration run:** items 2 (column shapes) and 3 (advisory-lock band +
@@ -424,13 +456,15 @@ recipient-domain distribution and `smtp_response` text (the accepted V1 cost, Ph
    provisioning) and 7 (account pre-warming) — the system has no capacity to route a job until
    these are done. Then item 11 (the real-provider smoke test) — the first live send is a
    deliberate, small, watched one, never a campaign.
-5. **Before the first live send, alongside item 4:** item 12 (`retention_mode=enforce`). Placed here
-   and not later because from the first real send onward `send_logs` is accumulating recipient
-   addresses and message bodies with no bound — the exposure starts with the data, so the bound has to
-   as well. It is the one item on the "promote a shadow dial" list that is REQUIRED rather than
-   deferred, because leaving it is not a cautious choice but an unbounded one.
-6. **After a launch-safety observation window:** item 6 (auto-quarantine **and auto-pause**
-   promotion) — deliberately NOT day-one; give both shadow dials real time to prove themselves first.
+5. **At L+14, the owner's date:** item 12 (`retention_mode=enforce`), after reading its shadow count. This item
+   used to be placed before the first live send, because from the first real send onward `send_logs`
+   accumulates recipient addresses and message bodies with no bound. The owner ruled (2026-11-27) that it is
+   promoted at L+14 instead, accepting the consequence stated in [the calendar](#owner-decisions-and-the-launch-day-calendar):
+   rows older than 7 days are kept until then. It is still the one item on the "promote a shadow dial" list that
+   is REQUIRED rather than deferrable, because leaving it is not a cautious choice but an unbounded one: the date
+   is a date, not an option. On launch day only the read-back of `debug_log_retention_days` (7) is due.
+6. **At L+14 at the earliest (L+21 if tuned first):** item 6 (auto-quarantine **and auto-pause**
+   promotion) — deliberately NOT day-one; give both shadow dials 14 days of real traffic to prove themselves first.
    These two are genuinely deferrable: leaving them at `shadow` costs observation rows and a control
    that is not yet acting, not unbounded growth.
 
@@ -461,12 +495,13 @@ the rest describe the deployed system, which does not exist yet.
       lock-loss path — Stage 11 step 6, `e7f92a6`; on the deployed Control it is yours to read.)*
 - ⏳ **PF-5** `GET /v1/admin/health` shows the expected pool(s) with non-`exhausted` headroom and
       `dispatch_paused:false`.
-- ⏳ **PF-6** Items 1–5, 7–11 and **12** above are done; item 6 is deliberately deferred to a post-launch
-      observation window, per its own section. Item 12 (`retention_mode=enforce`) is NOT deferrable
-      the way item 6 is: until it is promoted, `send_logs` accumulates recipient addresses and message
-      bodies with no bound and the retention promise in `security-posture.md` is not being kept. If you
-      are flipping live traffic on with `retention_mode` still at `shadow`, that is a decision someone
-      has to have made on purpose, not a box left unchecked.
+- ⏳ **PF-6** Items 1–5 and 7–11 above are done, and `debug_log_retention_days` reads 7; items 6 and 12 are
+      dated by the owner (L+14, see [the calendar](#owner-decisions-and-the-launch-day-calendar)) and are NOT
+      done at go-live. Item 12 (`retention_mode=enforce`) is NOT deferrable the way item 6 is: until it is
+      promoted, `send_logs` accumulates recipient addresses and message bodies with no bound and the
+      retention promise in `security-posture.md` is not being kept. Flipping live traffic on with
+      `retention_mode` still at `shadow` is therefore the owner's recorded decision for the first 14 days, and
+      the L+14 step has to have a name and a calendar entry, not a box left unchecked.
 - ⏳ **PF-7** The master key backup **and drill** (item 8) are done. This is the one item on this page whose
       omission cannot be corrected after the fact.
 - ⏳ **PF-8** You have read [`future-work.md`](./future-work.md) and accept the V1 limits it records —

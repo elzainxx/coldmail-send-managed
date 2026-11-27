@@ -144,7 +144,7 @@ func TestPreflight_RequiresRenderedText(t *testing.T) {
 	defer conn.Close(context.Background())
 
 	mustExec(t, conn, `CREATE TABLE public.users(id uuid primary key default gen_random_uuid(), email text, is_active boolean default true, created_at timestamptz default now())`)
-	mustExec(t, conn, `CREATE TABLE public.job_items(id uuid primary key default gen_random_uuid(), campaign_id uuid, user_id uuid, recipient_email text, rendered_subject text, rendered_body text, reply_to text, status text, created_at timestamptz default now())`)
+	mustExec(t, conn, `CREATE TABLE public.job_items(id uuid primary key default gen_random_uuid(), campaign_id uuid, user_id uuid, recipient_email text, rendered_subject text, rendered_body text, unsubscribe_url text, reply_to text, status text, created_at timestamptz default now())`)
 
 	_, err = conn.Exec(ctx, string(sqlBytes))
 	if err == nil {
@@ -201,7 +201,7 @@ func TestPreflight_RequiresStatus(t *testing.T) {
 	defer conn.Close(context.Background())
 
 	mustExec(t, conn, `CREATE TABLE public.users(id uuid primary key default gen_random_uuid(), email text, is_active boolean default true, created_at timestamptz default now())`)
-	mustExec(t, conn, `CREATE TABLE public.job_items(id uuid primary key default gen_random_uuid(), campaign_id uuid, user_id uuid, recipient_email text, rendered_subject text, rendered_body text, rendered_text text, reply_to text, created_at timestamptz default now())`)
+	mustExec(t, conn, `CREATE TABLE public.job_items(id uuid primary key default gen_random_uuid(), campaign_id uuid, user_id uuid, recipient_email text, rendered_subject text, rendered_body text, rendered_text text, unsubscribe_url text, reply_to text, created_at timestamptz default now())`)
 
 	_, err = conn.Exec(ctx, string(sqlBytes))
 	if err == nil {

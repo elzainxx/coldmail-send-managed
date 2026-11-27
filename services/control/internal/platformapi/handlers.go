@@ -375,6 +375,11 @@ func (s *Server) handleDescribe(w http.ResponseWriter, r *http.Request) {
 			// (an older module answers them 404). Distinct from the operator-wide dispatch rung, which has no
 			// capability because it is not a tenant's to use.
 			"campaign_pause_resume": true,
+			// Phase 5 S4 (send_managed_0032, ADR-0019), additive: for a job whose public.job_items.unsubscribe_url is set the
+			// module puts `List-Unsubscribe: <URL>` and `List-Unsubscribe-Post: List-Unsubscribe=One-Click` (RFC 8058) on the
+			// message, each once; for a job without a value, neither. Like plain_text_alternative the input is a COLUMN of the
+			// platform-owned job_items table and not an API request field, so it is advertised here rather than as a schema.
+			"list_unsubscribe": true,
 		},
 		"pricing": map[string]any{
 			"currency": "credits",

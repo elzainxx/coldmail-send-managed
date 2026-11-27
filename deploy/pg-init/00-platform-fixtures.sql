@@ -22,6 +22,7 @@ CREATE TABLE IF NOT EXISTS public.job_items (
     rendered_subject text,
     rendered_body    text,
     rendered_text    text,
+    unsubscribe_url  text,
     reply_to         text,
     status           text,
     created_at       timestamptz DEFAULT now()

@@ -8,7 +8,7 @@
 #   3. worker<->Control mTLS register/heartbeat + wrong-token negative control (live Control)
 #   4. two-Control singleton        (real 2nd Control process exits, no double-lock)
 #   5. worker-CANNOT-read-KMS        (the worker container cannot read the Control's KMS key)
-#  (…then the Go packages and the live suites 6-15: see the SUITE headers below; SUITE 11 is POST /v1/cancel, 12 the plain-text part, 13 the worker outage, 14 per-campaign pause and resume, 15 the refusal of a platform-cancelled job item)
+#  (…then the Go packages and the live suites 6-16: see the SUITE headers below; SUITE 11 is POST /v1/cancel, 12 the plain-text part, 13 the worker outage, 14 per-campaign pause and resume, 15 the refusal of a platform-cancelled job item, 16 the List-Unsubscribe headers)
 set -euo pipefail
 cd "$(dirname "$0")/../.."
 
@@ -56,7 +56,7 @@ $DC exec -T postgres psql -U postgres -d postgres -v ON_ERROR_STOP=1 -q \
   -c "DROP DATABASE IF EXISTS send_managed_migtest" -c "CREATE DATABASE send_managed_migtest" >/dev/null 2>&1 || true
 $DC exec -T postgres psql -U postgres -d send_managed_migtest -v ON_ERROR_STOP=1 -q \
   -c "CREATE TABLE IF NOT EXISTS public.users(id uuid primary key default gen_random_uuid(), email text, is_active boolean default true, created_at timestamptz default now())" \
-  -c "CREATE TABLE IF NOT EXISTS public.job_items(id uuid primary key default gen_random_uuid(), campaign_id uuid, user_id uuid, recipient_email text, rendered_subject text, rendered_body text, rendered_text text, reply_to text, status text, created_at timestamptz default now())" >/dev/null 2>&1
+  -c "CREATE TABLE IF NOT EXISTS public.job_items(id uuid primary key default gen_random_uuid(), campaign_id uuid, user_id uuid, recipient_email text, rendered_subject text, rendered_body text, rendered_text text, unsubscribe_url text, reply_to text, status text, created_at timestamptz default now())" >/dev/null 2>&1
 export TEST_DATABASE_URL="postgres://postgres:${SUPER}@localhost:5432/send_managed_migtest"
 
 # Worker token for the live mTLS test (from .env, written by scripts/dev.sh certs).
@@ -85,7 +85,7 @@ $DC exec -T postgres psql -U postgres -d postgres -v ON_ERROR_STOP=1 -q \
 TPL_DSN="postgres://postgres:${SUPER}@localhost:5432/send_managed_template"
 $DC exec -T postgres psql -U postgres -d send_managed_template -v ON_ERROR_STOP=1 -q \
   -c "CREATE TABLE IF NOT EXISTS public.users(id uuid primary key default gen_random_uuid(), email text, is_active boolean default true, created_at timestamptz default now())" \
-  -c "CREATE TABLE IF NOT EXISTS public.job_items(id uuid primary key default gen_random_uuid(), campaign_id uuid, user_id uuid, recipient_email text, rendered_subject text, rendered_body text, rendered_text text, reply_to text, status text, created_at timestamptz default now())" >/dev/null 2>&1
+  -c "CREATE TABLE IF NOT EXISTS public.job_items(id uuid primary key default gen_random_uuid(), campaign_id uuid, user_id uuid, recipient_email text, rendered_subject text, rendered_body text, rendered_text text, unsubscribe_url text, reply_to text, status text, created_at timestamptz default now())" >/dev/null 2>&1
 # up-and-set-password: apply the full chain AND set send_managed_app's password out-of-band, so
 # the Phase 1 role-isolation tests (T5/T6/T3e) can connect as send_managed_app against clones.
 if MIGRATE_DATABASE_URL="$TPL_DSN" SEND_MANAGED_MODULE_PASSWORD="${SEND_MANAGED_MODULE_PASSWORD:-devmodulepass}" \
@@ -289,7 +289,7 @@ $DC exec -T postgres psql -U postgres -d postgres -v ON_ERROR_STOP=1 -q \
 P2_DSN="postgres://postgres:${SUPER}@localhost:5432/send_managed_template_p2"
 $DC exec -T postgres psql -U postgres -d send_managed_template_p2 -v ON_ERROR_STOP=1 -q \
   -c "CREATE TABLE IF NOT EXISTS public.users(id uuid primary key default gen_random_uuid(), email text, is_active boolean default true, created_at timestamptz default now())" \
-  -c "CREATE TABLE IF NOT EXISTS public.job_items(id uuid primary key default gen_random_uuid(), campaign_id uuid, user_id uuid, recipient_email text, rendered_subject text, rendered_body text, rendered_text text, reply_to text, status text, created_at timestamptz default now())" >/dev/null 2>&1
+  -c "CREATE TABLE IF NOT EXISTS public.job_items(id uuid primary key default gen_random_uuid(), campaign_id uuid, user_id uuid, recipient_email text, rendered_subject text, rendered_body text, rendered_text text, unsubscribe_url text, reply_to text, status text, created_at timestamptz default now())" >/dev/null 2>&1
 if MIGRATE_DATABASE_URL="$P2_DSN" SEND_MANAGED_MODULE_PASSWORD="${SEND_MANAGED_MODULE_PASSWORD:-devmodulepass}" \
      tools/send-managed-migrate/bin/send-managed-migrate up-and-set-password >/dev/null 2>&1; then
   export TEST_TEMPLATE_DB="send_managed_template_p2"; echo "  Phase 2 template ready (migrated 0000..0014 + app password)"
@@ -425,7 +425,7 @@ $DC exec -T postgres psql -U postgres -d postgres -v ON_ERROR_STOP=1 -q \
 P3_DSN="postgres://postgres:${SUPER}@localhost:5432/send_managed_template_p3"
 $DC exec -T postgres psql -U postgres -d send_managed_template_p3 -v ON_ERROR_STOP=1 -q \
   -c "CREATE TABLE IF NOT EXISTS public.users(id uuid primary key default gen_random_uuid(), email text, is_active boolean default true, created_at timestamptz default now())" \
-  -c "CREATE TABLE IF NOT EXISTS public.job_items(id uuid primary key default gen_random_uuid(), campaign_id uuid, user_id uuid, recipient_email text, rendered_subject text, rendered_body text, rendered_text text, reply_to text, status text, created_at timestamptz default now())" >/dev/null 2>&1
+  -c "CREATE TABLE IF NOT EXISTS public.job_items(id uuid primary key default gen_random_uuid(), campaign_id uuid, user_id uuid, recipient_email text, rendered_subject text, rendered_body text, rendered_text text, unsubscribe_url text, reply_to text, status text, created_at timestamptz default now())" >/dev/null 2>&1
 if MIGRATE_DATABASE_URL="$P3_DSN" SEND_MANAGED_MODULE_PASSWORD="${SEND_MANAGED_MODULE_PASSWORD:-devmodulepass}" \
      tools/send-managed-migrate/bin/send-managed-migrate up-and-set-password >/dev/null 2>&1; then
   export TEST_TEMPLATE_DB="send_managed_template_p3"; echo "  Phase 3 template ready"
@@ -490,6 +490,14 @@ hr; echo "SUITE 15: POST /v1/run of an item the platform marked CANCELLED — LI
 # the Control and the worker running. Sourced so it shares PASS/FAIL/ok/bad, $DC/$PSQL/$PLTOK and phase3's pool/account fixtures.
 # shellcheck disable=SC1091
 source tests/harness/phase15_item_cancelled.sh
+
+hr; echo "SUITE 16: the per-recipient UNSUBSCRIBE LINK in the message HEADERS — LIVE (real worker + real Mailpit; a campaign of two, one item with an unsubscribe_url and one without: the received message of the first holds List-Unsubscribe and List-Unsubscribe-Post exactly once with the URL, the second holds neither; a restart of the Control and the worker between the freeze and the send changes neither)"; hr
+# Phase 5 S4 (send_managed_0032, ADR-0019). public.job_items.unsubscribe_url -> POST /v1/run -> send_managed.jobs.unsubscribe_url -> push_job.send.headers -> the
+# worker -> Mailpit; the assertions read the message the SMTP server RECEIVED. Fresh tenants and campaigns. Part B puts dispatch_mode at accept_and_defer, restarts the
+# Control and the worker, and puts dispatch_mode back to serving on every path, so it runs LAST, after SUITE 15 (which restarts nothing). Sourced so it shares
+# PASS/FAIL/ok/bad, $DC/$PSQL/$PLTOK/$ADMKEY/$CANARY and phase3's pool/account fixtures.
+# shellcheck disable=SC1091
+source tests/harness/phase16_list_unsubscribe.sh
 
 hr
 echo "HARNESS RESULT: $PASS passed, $FAIL failed"

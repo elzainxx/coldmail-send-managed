@@ -99,7 +99,7 @@ func TestRunnerLifecycle(t *testing.T) {
 	// the migration chain — it grows as later phases add 0015+.
 	wantChain := []string{"0000", "0001", "0002", "0003", "0004", "0005", "0006", "0007",
 		"0008", "0009", "0010", "0011", "0012", "0013", "0014", "0015", "0016", "0017", "0018", "0019",
-		"0020", "0021", "0022", "0023", "0024", "0025", "0026", "0027", "0028", "0029", "0030", "0031"}
+		"0020", "0021", "0022", "0023", "0024", "0025", "0026", "0027", "0028", "0029", "0030", "0031", "0032"}
 
 	// --- Apply ---
 	if err := r.Up(ctx); err != nil {
@@ -151,6 +151,8 @@ func TestRunnerLifecycle(t *testing.T) {
 	assertReconnectAndTextMigrations(t, admin)
 	// send_managed_0031 (per-campaign pause and resume): the pause table, the append-only audit sink, the lock-key function.
 	assertCampaignPauseMigration(t, admin)
+	// send_managed_0032 (Phase 5 S4, ADR-0019): the nullable jobs.unsubscribe_url column and its CHECK (driven, not read back).
+	assertListUnsubscribeMigration(t, admin)
 	// Phase 8 Chunk 5's seventeen content-variation config seeds — anti-vacuity that they landed
 	// (amended from fourteen, P8-OD-1 RULED-WIDEN: css_magnitude_px/zero_width_rate/user_agent_rate).
 	for _, key := range []string{
@@ -222,6 +224,12 @@ func TestRunnerLifecycle(t *testing.T) {
 	}
 	if v, d := configValueAndDefault(t, admin, "brain_singleton_reacquire_interval_sec"); v != `{"v": 5}` || d != `{"v": 5}` {
 		t.Fatalf("after Up: brain_singleton_reacquire_interval_sec value=%s default_value=%s, want both {\"v\": 5} (send_managed_0023 seeded the wrong shape — the reader in main.go unwraps {\"v\": ...} and a bare 5 would silently fall back to 0 = never re-acquire)", v, d)
+	}
+	// The owner's decision of 2026-11-27 (M2-OWN-1, go-live checklist calendar): debug_log_retention_days is 7, matching the locked
+	// 7-day body retention. The seed (send_managed_0010) already says so; pin BOTH value and default_value against the raw chain, so a
+	// later migration that moved either would fail here instead of silently changing what the privacy promise means.
+	if v, d := configValueAndDefault(t, admin, "debug_log_retention_days"); v != `{"v": 7}` || d != `{"v": 7}` {
+		t.Fatalf("after Up: debug_log_retention_days value=%s default_value=%s, want both {\"v\": 7} (the owner's decision: it matches the locked 7-day body retention)", v, d)
 	}
 	// send_managed_0024 (G12-OD-1 / ADR-0012 option A): job_events' append-only trigger gains the narrow
 	// per-nullable-FK-column carve-out, so a parent DELETE's own `SET <col> = NULL` maintenance update
@@ -374,6 +382,10 @@ func TestRunnerLifecycle(t *testing.T) {
 			if !configKeyExists(t, admin, "dispatch_enabled") {
 				t.Fatal("after Down 0025: dispatch_enabled is GONE — 0025's down must remove exactly its own row; sweeping up the retained boolean leaves a reverted system with no dispatch kill-switch at all")
 			}
+		}
+		// 0032's down: the unsubscribe_url column and its CHECK are gone; the 0030 plain-text column beside it is not swept up.
+		if v == "0032" {
+			assertListUnsubscribeDown(t, admin)
 		}
 		// 0031's down: the pause table, the audit sink, their trigger and the lock-key function are gone, and no job column was touched.
 		if v == "0031" {

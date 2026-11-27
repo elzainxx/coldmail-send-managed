@@ -498,7 +498,7 @@ func TestPause_APauseWaitsForAClaimInProgress_ThatClaimIsInFlightWhenThePauseRet
 	var won []claimedJob
 	for rows.Next() {
 		var j claimedJob
-		if err := rows.Scan(&j.id, &j.userID, &j.campaignID, &j.recipient, &j.subject, &j.body, &j.text, &j.replyTo); err != nil {
+		if err := rows.Scan(&j.id, &j.userID, &j.campaignID, &j.recipient, &j.subject, &j.body, &j.text, &j.replyTo, &j.unsubscribeURL); err != nil {
 			t.Fatalf("scan claimed: %v", err)
 		}
 		won = append(won, j)
